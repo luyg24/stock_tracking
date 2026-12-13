@@ -1,0 +1,21 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# --- 本地私有配置（凭据：飞书 webhook 等，绝不入库） ---
+tracker/config.local.yaml
+
+# --- 运行时数据与日志（体积大 / 每日变化 / 含个人交易记录） ---
+data/
+data_raw/
+logs/
+ledger/
+
+# --- 系统杂物 ---
+.DS_Store
+*.log
+
+# --- 编辑器 ---
+.vscode/
+.idea/

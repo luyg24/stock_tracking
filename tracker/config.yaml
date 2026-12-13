@@ -1,0 +1,73 @@
+# A 股跟踪系统配置 — 所有策略阈值集中在此（PRD §5 / 附录 B.1）
+stocks:
+  - code: "588170"
+    name: 科创半导体ETF华夏
+    sina: sh588170
+  - code: "600371"
+    name: 万向德农
+    sina: sh600371
+  - code: "601579"
+    name: 会稽山
+    sina: sh601579
+  - code: "159928"
+    name: 消费ETF
+    sina: sz159928
+  - code: "002223"
+    name: 鱼跃医疗
+    sina: sz002223
+  - code: "002162"
+    name: 悦心健康
+    sina: sz002162
+
+benchmark:
+  sina: sh000001
+  name: 上证指数
+
+strategy:
+  open_range_end: "09:45"      # 开盘区间锁定时刻
+  confirm_bars: 2              # 突破确认：连续 N 根已闭合分钟线
+  valid_price_tolerance: 0.02  # 有效价格上限 = 触发价 × (1+容差)
+  valid_minutes: 30            # 信号有效期（分钟）
+  vol_baseline_days: 20        # 量能基线：过去 N 个交易日同一时段
+  vol_window_min: 5            # 量能窗口（分钟）
+  min_vol_ratio: 1.0           # 量能确认阈值（倍）
+  rel_window_min: 15           # 相对强弱窗口（分钟）
+  entry_cutoff: "14:30"        # 开仓截止时间（PRD §5）
+  stale_bar_minutes: 3         # 最新 K 线超龄即视为行情异常
+  vwap_deadband_pct: 0.3       # VWAP 滞回区间：跌破/收复须超过此幅度才翻状态
+  entry_cooldown_min: 10       # 候选失效后的冷却期，防止立即重新触发
+  strategy_version: "v0.1-A+B"
+
+# 股票 → 东财行业板块关键词（热点方向判断用，匹配不到不影响主流程）
+sector_map:
+  "588170": "半导体"
+  "600371": ["农牧饲渔", "种植"]
+  "601579": ["酿酒", "白酒", "黄酒"]
+  "159928": ["消费", "食品", "白酒", "家电"]
+  "002223": ["医疗器械", "医疗", "医药"]
+  "002162": ["陶瓷", "建材", "建筑"]
+
+# 集合竞价监控（09:15 开始有数据，09:25 定开盘价）
+auction:
+  watch_start: "09:15"        # 开始盯竞价
+  open_fix: "09:25"           # 开盘价确定、发竞价报告
+  gap_alert_pct: 2.0          # 高/低开超过此幅度 → 立即提醒
+  amount_ratio_alert: 0.015   # 竞价成交额超过昨日全天此比例 → 提醒"竞价放量"
+
+run:
+  poll_delay_seconds: 15       # 分钟闭合后延迟抓数
+  loop_interval_seconds: 10    # 主循环检查间隔
+
+email:
+  enabled: true
+  smtp_host: smtp.126.com
+  smtp_port: 465
+  # 凭据走环境变量：EMAIL_USER / EMAIL_PASS(126授权码) / EMAIL_TO
+  default_to: luyg24@126.com
+  # 飞书自定义机器人 webhook 属于凭据：写在本目录 config.local.yaml
+  # （已 gitignore）或环境变量 FEISHU_WEBHOOK，禁止写进本文件
+
+# 交易所休市日（M1 简化：仅按周 + 显式假日表；需每年维护）
+holidays:
+  - "2026-12-25"
+  - "2027-01-01"
