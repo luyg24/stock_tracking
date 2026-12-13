@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import time
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -90,6 +91,13 @@ def persist(bars: pd.DataFrame) -> str:
         path = _day_path(date_str, "csv")
         bars.to_csv(path, index=False)
     return path
+
+
+def latest_saved_day(before: str) -> str:
+    """Find the latest dated minute file before a requested session."""
+    return max((p.stem for p in Path(BARS_DIR).iterdir()
+                if p.suffix in {".csv", ".parquet"} and len(p.stem) == 10
+                and p.stem[:4].isdigit() and p.stem < before), default="")
 
 
 def load_day(date_str: str) -> pd.DataFrame:

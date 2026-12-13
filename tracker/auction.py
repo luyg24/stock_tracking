@@ -15,24 +15,28 @@ from datetime import datetime
 import requests
 
 from .config import CFG
-from .data import load_day
+from .data import load_day, latest_saved_day
 from .notify import send_feishu
 
 QUOTE_URL = "https://hq.sinajs.cn/list="
 
 
-def fetch_snapshot(symbols: list[str]) -> list[dict]:
+def fetch_snapshot(symbols: list[str], *, timeout: float = 15) -> list[dict]:
     """One realtime quote per symbol (works during auction & session)."""
     r = requests.get(QUOTE_URL + ",".join(symbols),
                      headers={"Referer": "https://finance.sina.com.cn",
-                              "User-Agent": "Mozilla/5.0"}, timeout=15)
+                              "User-Agent": "Mozilla/5.0"}, timeout=timeout)
+    r.raise_for_status()
     r.encoding = "gbk"
     rows = []
     for line in r.text.strip().splitlines():
         if "=" not in line:
             continue
         sym = line.split("=")[0].split("_")[-1].strip()
-        f = line.split('"')[1].split(",")
+        _, separator, payload = line.partition('"')
+        if not separator:
+            continue
+        f = payload.split('"', 1)[0].split(",")
         if len(f) < 32 or not f[0]:
             continue
         rows.append({
@@ -42,8 +46,21 @@ def fetch_snapshot(symbols: list[str]) -> list[dict]:
             "volume": float(f[8] or 0),          # matched volume so far (股)
             "amount": float(f[9] or 0),          # matched amount so far (元)
             "date": f[30], "time": f[31],
+            "bids": _quote_levels(f[10:20]),
+            "asks": _quote_levels(f[20:30]),
         })
     return rows
+
+
+def _quote_levels(fields: list[str]) -> list[tuple[float, float]]:
+    """Sina alternates displayed units and prices, starting at level one."""
+    levels = []
+    for quantity, price in zip(fields[::2], fields[1::2]):
+        try:
+            levels.append((float(price or 0), float(quantity or 0)))
+        except ValueError:
+            levels.append((0.0, 0.0))
+    return levels
 
 
 def _yesterday_amount(hist, sym: str) -> float:
@@ -78,7 +95,7 @@ def _gap_desc(gap: float) -> str:
 def _watch_hint(sym: str, label: str, gap: float, amt_ratio: float) -> str:
     hints = []
     if sym == "sh601579" and gap >= 2:
-        hints.append("昨日涨停+今日高开：盯能否守住昨收价，冲高乏力要小心回落")
+        hints.append("今日高开：盯能否守住昨收价，冲高乏力要小心回落")
     if amt_ratio >= CFG["auction"]["amount_ratio_alert"]:
         hints.append("竞价成交明显放量，多空分歧大，开盘半小时方向很关键")
     if gap <= -2:
@@ -95,7 +112,7 @@ def auction_alerts(rows: list[dict], alerted: set) -> list[tuple[str, str]]:
     Returns list of (key, message).
     """
     alerts, cfg_a = [], CFG["auction"]
-    hist = load_day(datetime.now().strftime("%Y-%m-%d"))
+    hist = load_day(latest_saved_day(datetime.now().date().isoformat()))
     labels = {s["sina"]: s["name"] for s in CFG["stocks"]}
     for row in rows:
         sym = row["ts_code"]
@@ -119,7 +136,7 @@ def auction_alerts(rows: list[dict], alerted: set) -> list[tuple[str, str]]:
                 alerted.add(key)
                 alerts.append((key,
                     f"【竞价放量】{label} {row['time']}\n"
-                    f"竞价成交 {row['amount'] / 1e8:.2f} 亿，已达昨日全天的 {amt_ratio * 100:.1f}%\n"
+                    f"竞价成交 {row['amount'] / 1e8:.2f} 亿，已达最近落盘交易日的记录成交额的 {amt_ratio * 100:.1f}%\n"
                     f"多空分歧大，开盘半小时方向很关键"))
     return alerts
 
@@ -127,7 +144,7 @@ def auction_alerts(rows: list[dict], alerted: set) -> list[tuple[str, str]]:
 def preopen_report(rows: list[dict]) -> None:
     """09:25 opening price fixed → one consolidated pre-open report."""
     date_str = datetime.now().strftime("%Y-%m-%d")
-    hist = load_day(date_str)
+    hist = load_day(latest_saved_day(date_str))
     labels = {s["sina"]: s["name"] for s in CFG["stocks"]}
     cfg_a = CFG["auction"]
 
@@ -144,8 +161,10 @@ def preopen_report(rows: list[dict]) -> None:
         gap = (row["current"] / row["prev_close"] - 1) * 100
         y_amt = _yesterday_amount(hist, sym)
         amt_ratio = row["amount"] / y_amt if y_amt else 0
-        vol_note = (f"，竞价成交 {row['amount'] / 1e8:.2f} 亿（昨日全天的 {amt_ratio * 100:.1f}%"
-                    + ("，明显放量）" if amt_ratio >= cfg_a["amount_ratio_alert"] else "）")) if row["amount"] else ""
+        vol_note = f"，竞价成交 {row['amount'] / 1e8:.2f} 亿" if row["amount"] else ""
+        if y_amt and row["amount"]:
+            label_note = "，明显放量" if amt_ratio >= cfg_a["amount_ratio_alert"] else ""
+            vol_note += f"（最近落盘交易日的记录成交额的 {amt_ratio * 100:.1f}%{label_note}）"
         body.append(f"· {label}：{_gap_desc(gap)} {gap:+.1f}%（竞价价 {row['current']:.3f}，昨收 {row['prev_close']:.3f}）{vol_note}")
         body.append(f"   ↳ {_watch_hint(sym, label, gap, amt_ratio)}")
     if bench and bench["prev_close"]:
@@ -158,8 +177,8 @@ def save_snapshot(rows: list[dict]) -> None:
     """Keep auction snapshots for later review/backtest."""
     import pandas as pd
     date_str = datetime.now().strftime("%Y-%m-%d")
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "data", "bars", f"auction_{date_str}.csv")
+    from .data import BARS_DIR
+    path = os.path.join(BARS_DIR, f"auction_{date_str}.csv")
     new = pd.DataFrame(rows)
     new["snap_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if os.path.exists(path):

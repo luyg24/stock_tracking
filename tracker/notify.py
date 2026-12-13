@@ -19,6 +19,7 @@ from email.header import Header
 from email.mime.text import MIMEText
 
 from .config import CFG
+from .strategy import CANDIDATE, WEAK
 
 
 def _cfg() -> dict:
@@ -80,13 +81,16 @@ def notify_signal(sig: dict) -> None:
     Tries Feishu first (primary channel), then email; if both fail the
     signal is still in the ledger — printed so it is never lost.
     """
-    subject = f"【{sig['state_to']}】{sig['ts_code']} {sig['signal_time'][11:16]}"
+    title = {
+        CANDIDATE: "建议买入",
+        WEAK: "建议卖出",
+    }.get(sig["state_to"], sig["state_to"])
+    subject = f"【{title}】{sig['ts_code']} {sig['signal_time'][11:16]}"
     body = "\n".join([
         f"标的: {sig['ts_code']}",
         f"时间: {sig['signal_time']}",
         f"状态: {sig['state_from']} → {sig['state_to']}",
         f"价格: {sig['price']}",
-        f"账户: {sig['position_flag']} (可卖 {sig['sellable_qty']})",
         f"策略: {sig['strategy_version']}",
         "",
         f"依据: {sig['reason']}",

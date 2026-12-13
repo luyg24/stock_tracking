@@ -3,7 +3,7 @@
 Lifecycle per PRD §8:
   09:30-15:00  every minute: fetch -> persist -> evaluate (pure strategy)
                -> append ledger on state change -> email on state change
-  15:01        auto post-close backtest hook (backtest_day.py)
+  15:01        review live signals and send the daily review
 
 Run:  python3 -m tracker.runner            (full day loop)
       python3 -m tracker.runner --once     (single tick, for testing)
@@ -11,7 +11,6 @@ Run:  python3 -m tracker.runner            (full day loop)
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 import time
 from datetime import datetime, timedelta
@@ -23,7 +22,7 @@ from .config import CFG, ROOT
 from .daily import load_daily
 from .data import fetch_all, load_day, persist, trading_session
 from .ledger import append_signals
-from .notify import notify_signal
+from .notify import notify_signal, send_feishu
 from .strategy import CANDIDATE, PAUSED, Portfolio, StockState, evaluate
 
 STATE_PATH = Path(ROOT) / "ledger" / "live_state.json"
@@ -74,6 +73,8 @@ def tick(portfolio: Portfolio, states: dict[str, StockState]) -> list[dict]:
         signals.extend(sigs)
 
     if signals:
+        from .market_context import add_market_context
+        add_market_context(signals)
         append_signals(signals)
         for s in signals:
             notify_signal(s)
@@ -90,24 +91,19 @@ def print_board(states: dict[str, StockState]) -> None:
 
 
 def run_backtest_hook() -> None:
-    """Post-close: grade today's decisions (PRD §6). Idempotent per day."""
+    """Write the daily review and deliver it through the configured channels."""
+    from .notify import send, send_feishu
+    from .review import review_day
+
     today = datetime.now().strftime("%Y-%m-%d")
-    marker = Path(ROOT) / "ledger" / f"backtest_done_{today}.txt"
+    marker = Path(ROOT) / "ledger" / f"review_sent_{today}.txt"
     if marker.exists():
         return
-    script = Path(ROOT) / "scripts" / "backtest_day.py"
-    if not (Path(ROOT) / "ledger" / f"decisions_{today}.csv").exists():
-        return
-    try:
-        out = subprocess.run([sys.executable, str(script), "--date", today],
-                             capture_output=True, text=True, timeout=120)
-        report = out.stdout or out.stderr
-        from .notify import send
-        ok = send(f"【收盘回测】{today} 决策对错报告", report)
-        print(f"[backtest] ran, emailed={ok}\n{report}")
-        marker.write_text("done")
-    except Exception as e:  # noqa: BLE001
-        print(f"[backtest] hook failed: {e}")
+    report = review_day(today)
+    subject = f"【每日复盘】{today}"
+    if send_feishu(subject, report) or send(subject, report):
+        marker.write_text("sent")
+    print(report)
 
 
 def _in_auction(now: datetime) -> bool:
@@ -159,7 +155,7 @@ def _heartbeat() -> None:
     if is_trading:
         body = "\n".join([
             f"今天是交易日（周{wd}）",
-            "盯这些：588170 / 万向德农 / 会稽山",
+            "盯这些：" + " / ".join(s["name"] for s in CFG["stocks"]),
             "09:15 开始盯集合竞价，有异动马上说；09:25 给竞价报告。",
             "盘中情况有变才打扰你，没消息 = 没事。",
         ])
@@ -193,11 +189,17 @@ def main() -> int:
     print(f"tracker started: {len(CFG['stocks'])} stocks, "
           f"strategy={CFG['strategy']['strategy_version']}, once={args.once}")
 
+    report_date = None
     midday_done, close_done = False, False
     auction_alerted: set = set()
     preopen_sent: list = []
     while True:
         now = datetime.now()
+        if report_date != now.date():
+            report_date = now.date()
+            midday_done = close_done = False
+            auction_alerted.clear()
+            preopen_sent.clear()
         in_session = trading_session(now)
 
         if args.once or (args.force and not in_session):
@@ -226,6 +228,8 @@ def main() -> int:
             # align to minute close + poll delay
             wait = 60 - now.second + CFG["run"]["poll_delay_seconds"]
             time.sleep(max(1, wait))
+            if not trading_session(datetime.now()):
+                continue
             try:
                 sigs = tick(portfolio, states)
                 print_board(states)
@@ -237,7 +241,8 @@ def main() -> int:
 
         # outside session: scheduled reports once per day, then idle
         hm = now.strftime("%H:%M")
-        is_weekday = now.weekday() < 5
+        is_weekday = (now.weekday() < 5
+                      and now.date().isoformat() not in CFG["holidays"])
         if is_weekday and not midday_done and "11:31" <= hm < "13:00":
             try:
                 from .report import midday_report
@@ -250,14 +255,15 @@ def main() -> int:
             try:
                 from .report import close_report
                 close_report()
-                run_backtest_hook()
                 print("[report] close sent")
             except Exception as e:  # noqa: BLE001
                 print(f"[report] close failed: {e}")
+            try:
+                run_backtest_hook()
+            except Exception as e:  # noqa: BLE001
+                print(f"[review] failed: {e}")
             close_done = True
-        if hm < "09:00":  # new day resets the flags
-            midday_done = close_done = False
-        time.sleep(CFG["run"]["loop_interval_seconds"] * 10)
+        time.sleep(CFG["run"]["loop_interval_seconds"])
 
 
 if __name__ == "__main__":

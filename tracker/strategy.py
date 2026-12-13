@@ -105,10 +105,12 @@ def evaluate(ts_code: str, hist: pd.DataFrame, bench: pd.DataFrame,
     confirmed = ind.breakout_confirmed(today, or_high, now)
     in_cutoff = now.strftime("%H:%M") < S["entry_cutoff"]
     ma_ok = np.isnan(dm["ma_fast"]) or price >= dm["ma_fast"]          # 站上短期均线
+    trend_ma_ok = all(np.isnan(ma) or price >= ma for ma in dm["trend_ma"].values())
     bias_ok = np.isnan(dm["bias_fast"]) or dm["bias_fast"] <= S["max_bias_pct"]
 
     evidence = _evidence(vwap, above_vwap, vr, trend, vs, cum_now, rr, ret_w,
                          pv, rel, confirmed, price, dm)
+    evidence += "\n" + _price_context(hist, today, now, price, or_high, or_low)
 
     # ---- exit / invalidation first (highest priority, PRD §3.5) ----
     if state.status == CANDIDATE:
@@ -126,8 +128,8 @@ def evaluate(ts_code: str, hist: pd.DataFrame, bench: pd.DataFrame,
                                       trigger=state.trigger_price),
                           cooldown_until=cool)
             return new, _signal(state, new.status, now,
-                                f"买入候选失效: {why}; {evidence}。"
-                                f"冷却至 {cool[11:16]}，其间不再提示入场",
+                                f"买入候选失效，{why}。冷却至 {cool[11:16]}，其间不再提示入场。\n"
+                                f"{evidence}",
                                 portfolio, price)
         return state, []  # still valid: no state change -> no notification
 
@@ -138,7 +140,7 @@ def evaluate(ts_code: str, hist: pd.DataFrame, bench: pd.DataFrame,
                    and now.strftime("%Y-%m-%d %H:%M:%S") < state.cooldown_until)
     price_extended = not np.isnan(chase_limit) and price > chase_limit
     if (confirmed and above_vwap and vol_ok and vol_not_shrinking and rel_ok
-            and ma_ok and bias_ok and in_cutoff
+            and ma_ok and trend_ma_ok and bias_ok and in_cutoff
             and not in_cooldown and not price_extended):
         trigger = or_high
         new = replace(
@@ -153,9 +155,12 @@ def evaluate(ts_code: str, hist: pd.DataFrame, bench: pd.DataFrame,
             last_reason=evidence,
         )
         reason = (f"突破开盘区间上沿 {or_high:.3f} 并连续{S['confirm_bars']}分钟站稳; "
-                  f"{evidence}; 跌回 {trigger:.3f} 或超过 {new.valid_max:.3f} "
-                  f"或 {new.valid_until[11:]} 前未涨则失效")
-        return new, _signal(state, CANDIDATE, now, reason, portfolio, price)
+                  f"跌回 {trigger:.3f} 或超过 {new.valid_max:.3f} 即失效，"
+                  f"有效至 {new.valid_until}。\n{evidence}")
+        signals = _signal(state, CANDIDATE, now, reason, portfolio, price)
+        signals[0].update(valid_min=new.valid_min, valid_max=new.valid_max,
+                          valid_until=new.valid_until)
+        return new, signals
 
     # ---- ordinary status (watch / weak) with hysteresis (deadband) ----
     # Price hovering right at VWAP must NOT flip state every minute. On top of
@@ -183,56 +188,123 @@ def evaluate(ts_code: str, hist: pd.DataFrame, bench: pd.DataFrame,
 
     if target != state.status:
         if target == WEAK:
-            why = ("价格跌破当日均价线(超过滞回区间"
+            why = ("价格跌破当日成交均价（超出缓冲范围"
                    + ("，放量下跌" if pv == "放量下跌" else f"，连续{n}根未收复")
-                   + ")，日内转弱")
+                   + "），日内转弱")
         else:
-            why = ("价格收复当日均价线(超过滞回区间"
+            why = ("价格收复当日成交均价（超出缓冲范围"
                    + ("，放量上涨" if pv == "放量上涨" else f"，连续{n}根站稳")
-                   + ")，恢复观察")
+                   + "），恢复观察")
         new = _transition(state, target, now, f"{why}; {evidence}", trigger=or_high)
-        return new, _signal(state, target, now, f"{why}; {evidence}", portfolio, price)
+        return new, _signal(state, target, now, f"{why}。\n{evidence}", portfolio, price)
 
     return state, []
 
 
+def _price_context(hist: pd.DataFrame, today: pd.DataFrame, now: pd.Timestamp,
+                   price: float, or_high: float, or_low: float) -> str:
+    visible = today[today["day"] <= now].sort_values("day")
+    if visible.empty:
+        return "行情参考时间暂不可用"
+
+    latest = visible.iloc[-1]["day"]
+    age = int((now - latest).total_seconds())
+    lines = [f"最新分钟线 {latest:%H:%M:%S}，距提醒 {age} 秒"]
+    amount_window = S["vol_window_min"]
+    window = visible.tail(amount_window)
+    amount = pd.to_numeric(window["amount"], errors="coerce")
+    minute_steps = window["day"].diff().iloc[1:]
+    if (len(window) == amount_window and minute_steps.eq(pd.Timedelta(minutes=1)).all()
+            and np.isfinite(amount).all() and amount.ge(0).all()):
+        lines.append(f"近 {amount_window} 分钟成交额 {amount.sum() / 10_000:,.1f} 万元")
+    else:
+        lines.append(f"近 {amount_window} 分钟成交额暂不可用")
+    high = visible["high"].max()
+    close = float(visible.iloc[-1]["close"])
+    if np.isfinite(high) and high > 0 and np.isfinite(close):
+        lines.append(f"日内高点 {high:.3f} 元，最近收盘价较高点 {(close / high - 1) * 100:+.2f}%")
+
+    if (latest >= pd.Timestamp(f"{now.date()} {S['open_range_end']}")
+            and np.isfinite(or_high) and np.isfinite(or_low) and or_high > 0
+            and latest == today["day"].max()):
+        distance = (price / or_high - 1) * 100
+        lines.append(f"开盘区间 {or_low:.3f}–{or_high:.3f} 元，现价较上沿 {distance:+.2f}%")
+        if price > or_high:
+            lines.append(f"若现价跌回突破位，跌幅约 {(1 - or_high / price) * 100:.2f}%")
+
+    first = visible.iloc[0]
+    prior = hist[hist["day"] < now.normalize()]
+    if first["day"].strftime("%H:%M") in ("09:30", "09:31") and not prior.empty:
+        previous_bar = prior.sort_values("day").iloc[-1]
+        previous_close = float(previous_bar["close"])
+        first_open = float(first["open"])
+        if (previous_bar["day"].strftime("%H:%M") == "15:00"
+                and np.isfinite(previous_close) and previous_close > 0
+                and np.isfinite(first_open) and first_open > 0):
+            change = (first_open / previous_close - 1) * 100
+            lines.append(f"开盘价较最近记录的收盘价（{previous_bar['day']:%m-%d}）{change:+.2f}%")
+    return "\n".join(lines)
+
+
 def _evidence(vwap, above_vwap, vr, trend, vs, cum_now, rr, ret_w, pv, rel,
               confirmed, price, dm) -> str:
-    """One-line audit trail for every signal: 量能水平+方向、波动幅度、量价、
-    相对强弱、突破确认、日线均线（缺失时显式标注，PRD §B.5）。"""
-    if np.isnan(vwap):
-        bits = ["VWAP=不可算"]
+    """Format the observed indicators for the signal and its ledger entry."""
+    if np.isnan(ret_w) or vs == "未知":
+        assessment = "量价判断暂不可用"
     else:
-        bits = [f"VWAP={vwap:.3f}({'上' if above_vwap else '下'}方)"]
+        assessment = (f"量价判断：{pv}。近 {S['range_window_min']} 分钟涨跌 {ret_w:+.2f}%，"
+                      f"量能比较 {S['vol_trend_window_min']} 分钟前 {trend:+.0f}%")
+    bits = [assessment, "", "关键指标"]
+    if np.isnan(vwap):
+        bits.append("当日成交均价暂不可用")
+    else:
+        position = "高于" if above_vwap else "等于" if price == vwap else "低于"
+        bits.append(f"当日成交均价 {vwap:.3f} 元，现价{position}均价")
 
-    vol_bit = f"量能={vr:.2f}x" if not np.isnan(vr) else "量能=未知"
+    volume_window = S["vol_window_min"]
+    if np.isnan(vr):
+        bits.append(f"近 {volume_window} 分钟成交量缺少历史对照")
+    else:
+        bits.append(f"近 {volume_window} 分钟成交量为历史同时段的 {vr:.2f} 倍")
     if not np.isnan(trend):
-        vol_bit += f"({trend:+.0f}%·{vs})"
+        direction = "较高" if trend > 0 else "较低" if trend < 0 else "持平"
+        change = f"{direction} {abs(trend):.0f}%" if trend else direction
+        bits.append(f"量能比相较 {S['vol_trend_window_min']} 分钟前{change}（{vs}）")
     if not np.isnan(cum_now):
-        vol_bit += f", 全天节奏{cum_now:.2f}x"
-    bits.append(vol_bit)
+        bits.append(f"今日累计成交量为历史同时段的 {cum_now:.2f} 倍")
 
     if not np.isnan(rr):
-        bits.append(f"波动={rr:.2f}x")
-    if not np.isnan(ret_w):
-        bits.append(f"量价={pv}")
-    if not np.isnan(rel):
-        bits.append(f"15m相对={rel:+.2f}pp")
-    bits.append(f"突破确认={'是' if confirmed else '否'}")
+        bits.append(f"近 {S['range_window_min']} 分钟振幅为历史同时段的 {rr:.2f} 倍")
+    if np.isnan(rel):
+        bits.append(f"相对{CFG['benchmark']['name']}的表现暂不可用")
+    else:
+        bits.append(f"近 {S['rel_window_min']} 分钟相对{CFG['benchmark']['name']} "
+                    f"{rel:+.2f} 个百分点")
+    bits.append("已确认突破开盘区间" if confirmed else "尚未确认突破开盘区间")
 
     if dm["days"] and not np.isnan(dm["ma_fast"]):
-        pos = "站上" if price >= dm["ma_fast"] else "跌破"
-        ma_bit = f"日线={pos}MA{S['ma_fast']}"
-        if not np.isnan(dm["slope_pct"]):
-            ma_bit += f"({dm['slope_pct']:+.1f}%/日)"
+        ma_bit = f"{S['ma_fast']} 日均线 {dm['ma_fast']:.3f} 元"
         if not np.isnan(dm["bias_fast"]):
-            ma_bit += f" 乖离{dm['bias_fast']:+.1f}%"
-        if not np.isnan(dm["pos20"]):
-            ma_bit += f" 20日{dm['pos20'] * 100:.0f}%"
+            ma_bit += f"，现价较均线 {dm['bias_fast']:+.1f}%"
         bits.append(ma_bit)
     else:
-        bits.append("日线均线不可用")
-    return "; ".join(bits)
+        bits.append("短期日线均线暂不可用")
+    for window, ma in dm["trend_ma"].items():
+        if np.isnan(ma) or ma <= 0:
+            bits.append(f"{window} 日均线暂不可用")
+        else:
+            distance = (price / ma - 1) * 100
+            bits.append(f"{window} 日均线 {ma:.3f} 元，现价较均线 {distance:+.2f}%")
+    high, low = dm["recent_high"], dm["recent_low"]
+    if np.isfinite(high) and np.isfinite(low) and low > 0:
+        days = S["ma_pos_window"]
+        bits.append(f"过去 {days} 个交易日高低区间 {low:.3f}–{high:.3f} 元，"
+                    f"现价较区间高点 {(price / high - 1) * 100:+.2f}%")
+    tr = dm["avg_true_range"]
+    if np.isfinite(tr) and price > 0:
+        bits.append(f"过去 {S['true_range_days']} 日平均真实波幅 {tr:.3f} 元"
+                    f"（约为现价的 {tr / price * 100:.2f}%，含隔夜跳空）")
+    return "\n".join(bits)
 
 
 def _post_candidate_status(above_vwap: bool) -> str:

@@ -52,6 +52,8 @@ strategy:
   # --- 日线均线（v0.2，数据缺则跳过该项并在证据中标注） ---
   ma_fast: 5                   # 短期均线周期（日）
   ma_slow: 10                  # 中期均线周期（日）
+  trend_ma_days: [7, 15]         # 用过去已收盘交易日确认买入方向
+  true_range_days: 14          # 平均真实波幅的历史交易日数
   ma_pos_window: 20            # 20 日高低位置窗口
   max_bias_pct: 5.0            # 乖离率上限（%）：离 5 日线太远不追
 
@@ -76,6 +78,10 @@ auction:
 run:
   poll_delay_seconds: 15       # 分钟闭合后延迟抓数
   loop_interval_seconds: 10    # 主循环检查间隔
+
+review:
+  delay_seconds: 60
+  round_trip_cost_bps: 20  # 复盘假设，按实际费率和滑点调整
 
 email:
   enabled: true

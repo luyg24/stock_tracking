@@ -8,13 +8,14 @@ import pandas as pd
 from .config import LEDGER_DIR
 
 LEDGER_COLS = ["signal_time", "ts_code", "strategy_version", "state_from",
-               "state_to", "price", "position_flag", "sellable_qty", "reason"]
+               "state_to", "price", "position_flag", "sellable_qty", "reason",
+               "valid_min", "valid_max", "valid_until"]
 
 
 def append_signals(signals: list[dict]) -> str | None:
     if not signals:
         return None
-    date_str = pd.Timestamp.now().strftime("%Y-%m-%d")
+    date_str = pd.Timestamp(signals[0]["signal_time"]).date().isoformat()
     path = os.path.join(LEDGER_DIR, f"signals_{date_str}.csv")
     new = pd.DataFrame(signals)
     new = new.reindex(columns=LEDGER_COLS)

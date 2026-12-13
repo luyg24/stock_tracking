@@ -167,14 +167,20 @@ def daily_metrics(daily: pd.DataFrame | None, price: float) -> dict:
     + current price). Slope compares that with yesterday's MA5 — a flat or
     rising MA5 means the short-term trend is not rolling over.
     """
-    out = {"days": 0, "ma_fast": float("nan"), "ma_slow": float("nan"),
+    trend_ma = dict.fromkeys(S["trend_ma_days"], float("nan"))
+    out = {"trend_ma": trend_ma, "days": 0, "ma_fast": float("nan"), "ma_slow": float("nan"),
            "slope_pct": float("nan"), "bias_fast": float("nan"),
-           "bias_slow": float("nan"), "bull": None, "pos20": float("nan")}
+           "bias_slow": float("nan"), "bull": None, "pos20": float("nan"),
+           "recent_high": float("nan"), "recent_low": float("nan"),
+           "avg_true_range": float("nan")}
     if daily is None or daily.empty or "close" not in daily.columns or price <= 0:
         return out
     closes = pd.to_numeric(daily["close"], errors="coerce").dropna()
     n = len(closes)
     out["days"] = int(n)
+    for window in trend_ma:
+        if n >= window:
+            trend_ma[window] = float(closes.tail(window).mean())
     fast, slow = int(S["ma_fast"]), int(S["ma_slow"])
 
     def _ma(window: int) -> tuple[float, float]:
@@ -203,6 +209,21 @@ def daily_metrics(daily: pd.DataFrame | None, price: float) -> dict:
         lo = pd.to_numeric(daily["low"], errors="coerce").tail(w).min()
         if not np.isnan(hi) and not np.isnan(lo) and hi > lo:
             out["pos20"] = float((price - lo) / (hi - lo))    # 0=20日最低, 1=20日最高
+        prices = daily[["high", "low", "close"]].apply(pd.to_numeric, errors="coerce")
+        recent = prices.tail(w)
+        if len(recent) == w and np.isfinite(recent[["high", "low"]]).all().all():
+            out["recent_high"] = float(recent["high"].max())
+            out["recent_low"] = float(recent["low"].min())
+        tr_days = S["true_range_days"]
+        sample = prices.tail(tr_days + 1)
+        if len(sample) == tr_days + 1 and np.isfinite(sample).all().all():
+            prev_close = sample["close"].shift()
+            true_range = pd.concat([
+                sample["high"] - sample["low"],
+                (sample["high"] - prev_close).abs(),
+                (sample["low"] - prev_close).abs(),
+            ], axis=1).max(axis=1)
+            out["avg_true_range"] = float(true_range.iloc[1:].mean())
     return out
 
 
