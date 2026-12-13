@@ -11,10 +11,12 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .config import CFG, ROOT as CFG_ROOT
 from .data import load_day
+from . import indicators as ind
 from .notify import send_feishu
 
 CFG_ROOT = str(CFG_ROOT)
@@ -66,8 +68,36 @@ def _stock_sections(hist: pd.DataFrame, codes: dict[str, str],
 
         lines.append(
             f"· {label}：{_fmt_pct(chg)}（{open_px:.3f} 开，最新 {last:.3f}，"
-            f"最高 {high:.3f} / 最低 {low:.3f}），{vs}，{shape}")
+            f"最高 {high:.3f} / 最低 {low:.3f}），{vs}，{shape}"
+            f"{_vol_words(sub, day)}")
     return lines
+
+
+def _vol_words(sub: pd.DataFrame, day: pd.DataFrame) -> str:
+    """量能方向 + 波动幅度，人话表述（PRD §3.6 不许术语）。
+
+    算不出来就返回空串——报告永不因某个指标失败而中断（§B.5）。
+    """
+    if day.empty or sub.empty:
+        return ""
+    try:
+        now = day.iloc[-1]["day"]
+        s = CFG["strategy"]
+        out = ""
+        trend = ind.vol_trend(sub, now)
+        if not np.isnan(trend):
+            if trend >= s["vol_trend_up_pct"]:
+                out += "，成交量较10分钟前明显放大"
+            elif trend <= -s["vol_trend_down_pct"]:
+                out += "，成交量较10分钟前明显萎缩"
+            else:
+                out += "，成交量较10分钟前变化不大"
+        rr = ind.range_ratio(sub, now)
+        if not np.isnan(rr) and rr >= 1.5:
+            out += "，波动明显大于平时"
+        return out
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _slice(df: pd.DataFrame, until: str | None) -> pd.DataFrame:

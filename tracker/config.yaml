@@ -36,7 +36,26 @@ strategy:
   stale_bar_minutes: 3         # 最新 K 线超龄即视为行情异常
   vwap_deadband_pct: 0.3       # VWAP 滞回区间：跌破/收复须超过此幅度才翻状态
   entry_cooldown_min: 10       # 候选失效后的冷却期，防止立即重新触发
-  strategy_version: "v0.1-A+B"
+
+  # --- 量能方向（v0.2：量能不只看水平，还看升/降，PRD §3.2） ---
+  vol_trend_window_min: 10     # 量能比回看窗口：与 10 分钟前的同口径量能比比较
+  vol_trend_up_pct: 25         # 放量阈值（%）：量能比抬升超过此值 = 放量
+  vol_trend_down_pct: 15       # 缩量阈值（%）：量能比回落超过此值 = 缩量
+  pv_flat_pct: 0.1             # 量价四象限中"横盘"的涨跌幅死区（%）
+
+  # --- 波动幅度（v0.2） ---
+  range_window_min: 15         # 波动幅度窗口（分钟）：近 N 分钟振幅 vs 历史同时段
+
+  # --- 状态翻转确认（v0.2 防抖：放量可单根触发，缩量须连续确认） ---
+  vwap_confirm_bars: 2         # 转弱/恢复需连续 N 根已闭合 K 线在滞回区外
+
+  # --- 日线均线（v0.2，数据缺则跳过该项并在证据中标注） ---
+  ma_fast: 5                   # 短期均线周期（日）
+  ma_slow: 10                  # 中期均线周期（日）
+  ma_pos_window: 20            # 20 日高低位置窗口
+  max_bias_pct: 5.0            # 乖离率上限（%）：离 5 日线太远不追
+
+  strategy_version: "v0.2-量价均线"
 
 # 股票 → 东财行业板块关键词（热点方向判断用，匹配不到不影响主流程）
 sector_map:

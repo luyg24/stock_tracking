@@ -20,6 +20,7 @@ from pathlib import Path
 import pandas as pd
 
 from .config import CFG, ROOT
+from .daily import load_daily
 from .data import fetch_all, load_day, persist, trading_session
 from .ledger import append_signals
 from .notify import notify_signal
@@ -56,6 +57,7 @@ def tick(portfolio: Portfolio, states: dict[str, StockState]) -> list[dict]:
     today = now.strftime("%Y-%m-%d")
     hist = load_day(today)              # includes everything received today
     bench = hist[hist["ts_code"] == CFG["benchmark"]["sina"]]
+    daily_map = load_daily(pd.Timestamp(now))  # 日线均线层：每日一取，失败自动降级
     signals: list[dict] = []
 
     for stock in CFG["stocks"]:
@@ -65,7 +67,7 @@ def tick(portfolio: Portfolio, states: dict[str, StockState]) -> list[dict]:
             continue
         st = states[sym]
         new_state, sigs = evaluate(sym, sub, bench, st, portfolio,
-                                   pd.Timestamp(now))
+                                   pd.Timestamp(now), daily=daily_map.get(sym))
         states[sym] = new_state
         for s in sigs:
             s["ts_code"] = f"{stock['code']}.{stock['name']}" if "." not in sym else sym
