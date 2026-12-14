@@ -18,6 +18,9 @@ stocks:
   - code: "002162"
     name: 悦心健康
     sina: sz002162
+  - code: "512890"
+    name: 红利低波ETF
+    sina: sh512890
 
 benchmark:
   sina: sh000001
